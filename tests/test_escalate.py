@@ -273,6 +273,7 @@ class Rules(Base):
 class Loops(Base):
     def run_loop(self, step, rounds):
         state = {'n': 0}
+        pauses = []
 
         def sleep(s):
             pauses.append(s)
@@ -365,7 +366,7 @@ class FirewallaHooks(Base):
     def test_json_decode_failure_is_parse(self):
         self.run_curl(out='<html>')
         b = self.fake.requests[0]['body']
-        self.assertEqual((b['component'], b['error_class'], b['signal']), ('firewalla-api', 'parse', 'json-decode-v0-flow'))
+        self.assertEqual((b['component'], b['error_class'], b['signal']), ('firewalla-api', 'parse', 'json-decode-v1-flow'))
 
     def test_ssh_auth_failure_is_auth(self):
         self.run_curl(rc=255, err='pi@192.0.2.1: Permission denied (publickey).')
