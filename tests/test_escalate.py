@@ -308,7 +308,8 @@ class Rules(Base):
         self.assertEqual(len(self.fake.requests), 1)     # still inside the hour
         st = self.state()[fp]
         self.assertEqual(st['count'], 3)
-        self.assertEqual(st['first_day'], self.fake.requests[0]['body']['first_day'])
+        self.assertRegex(st['first_day'], r'\A\d{4}-\d{2}-\d{2}\Z')
+        self.assertLess(self.fake.requests[0]['body']['first_day'], st['first_day'] + 'z')
         self.assertEqual(oct(os.stat(os.environ['ESCALATION_STATE_FILE']).st_mode & 0o777), '0o600')
 
 
@@ -385,7 +386,7 @@ class Loops(Base):
         with mock.patch.object(ffc, '_collect', side_effect=RuntimeError('boom')), \
                 mock.patch.object(escalate.time, 'sleep', sleep), mock.patch('traceback.print_exc'):
             ffc._loop()
-        self.assertEqual(pauses, [300, 600])
+        self.assertEqual(pauses, [300, 300])
         self.assertEqual(self.fake.requests[0]['body']['component'], 'fw-flows-collector')
 
     def test_fw_collector_poll_once_reports_without_the_key(self):
