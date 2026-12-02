@@ -135,7 +135,7 @@ class Sanitizing(Base):
         text = json.dumps(self.fake.requests[0]['body'])
         for bad in ('192.0.2', 'aa:bb', '/data/', 'pi@'):
             self.assertNotIn(bad, text)
-        self.assertEqual(self.fake.requests[0]['body']['signal'], 'failed-000-on-ip')
+        self.assertEqual(self.fake.requests[0]['body']['signal'], 'failed-404-on-ip')
 
     def test_token_never_logged(self):
         with mock.patch('sys.stderr') as err, mock.patch('sys.stdout') as out:
@@ -273,7 +273,6 @@ class Rules(Base):
 class Loops(Base):
     def run_loop(self, step, rounds):
         state = {'n': 0}
-        pauses = []
 
         def sleep(s):
             pauses.append(s)
@@ -309,7 +308,6 @@ class Loops(Base):
 
         pauses = self.run_loop(step, 5)
         self.assertEqual(pauses, [5, 10, 30, 5, 10])
-        pauses = []
 
     def test_healthy_loop_never_reports(self):
         self.assertEqual(self.run_loop(lambda: None, 3), [30, 30, 30])

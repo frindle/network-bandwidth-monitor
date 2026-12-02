@@ -93,18 +93,19 @@ _SUBS = (
     (re.compile(r'(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])', re.I), 'ip'),
     (re.compile(r'(?:(?<=\s)|\A|(?<=[\'"(=]))(?:[A-Za-z]:\\|~?/)[^\s\'"]*'), 'path'),
     (re.compile(r'\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:%s)\b' % _TLDS, re.I), 'host'),
-    (re.compile(r'[A-Za-z0-9+/_=-]{24,}'), 'token'),
+    (re.compile(r'(?=[A-Za-z0-9+/_=-]*\d)[A-Za-z0-9+/_=-]{24,}'), 'token'),
 )
 _CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 
 
-def sanitize(text, limit=MAX_FIELD) -> str:
-    """One line of text with nothing identifying left in it, every digit a 0, cut to `limit`."""
+def sanitize(text, limit=MAX_FIELD, digits=True) -> str:
+    """One line of text with nothing identifying left in it, every digit a 0 (digits=False: only runs of 4 or more,
+    so a status such as 404 stays readable in a signal), cut to `limit`."""
     s = _CTRL.sub(' ', str(text if text is not None else ''))
     s = ' '.join(s.split())
     for rx, word in _SUBS:
         s = rx.sub(word, s)
-    s = re.sub(r'\d', '0', s)
+    s = re.sub(r'\d' if digits else r'\d{4,}', lambda m: '0' * (1 if digits else len(m.group())), s)
     return s[:limit]
 
 
@@ -115,7 +116,7 @@ def sanitize_block(text, limit=MAX_FIXTURE) -> str:
 
 
 def slug(text, limit=MAX_SIGNAL) -> str:
-    s = re.sub(r'[^a-z0-9]+', '-', sanitize(text, 200).lower()).strip('-')[:limit].strip('-')
+    s = re.sub(r'[^a-z0-9]+', '-', sanitize(text, 200, digits=False).lower()).strip('-')[:limit].strip('-')
     return s or 'unknown'
 
 
