@@ -304,7 +304,7 @@ def _safe_cf_edge_poll():
     except Exception as e:
         import traceback
         traceback.print_exc()
-        escalate.report_exception('collector', 'app/collector.py', '_safe_cf_edge_poll', e)
+        escalate.report_exception('cf-edge', 'app/collector.py', '_safe_cf_edge_poll', e)
 
 
 def stop():

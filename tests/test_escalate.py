@@ -89,7 +89,7 @@ class Payload(Base):
         self.assertRegex(b['fingerprint'], r'\A[0-9a-f]{64}\Z')
         self.assertEqual(b['count'], 1)
         self.assertRegex(b['first_day'], r'\A\d{4}-\d{2}-\d{2}\Z')
-        self.assertEqual(b['first_day'], b['last_day'])
+        self.assertNotIn('last_day', b)
         self.assertLessEqual(len(b['fields']), 8)
         self.assertTrue(all(len(v) <= 160 for v in b['fields'].values()))
         self.assertEqual(b['fixture'], {'name': 'traceback.txt', 'text': 'line one\nline two'})
@@ -106,6 +106,36 @@ class Payload(Base):
         self.assertLessEqual(len(self.fake.requests[0]['body']['fixture']['text']), 16 * 1024)
         escalate.report('c-one', 'parse', 'sig2', fixture=('../x.txt', 'abc'))
         self.assertNotIn('fixture', self.fake.requests[1]['body'])
+
+    def test_days_pass_a_queue_whose_today_is_the_previous_utc_day(self):
+        import datetime as dt
+        now = dt.datetime(2026, 12, 3, 1, 0, tzinfo=dt.timezone.utc).timestamp()
+        queue_today = dt.date(2026, 12, 2)         # the queue runs in a zone behind UTC
+        with mock.patch.object(escalate.time, 'time', return_value=now):
+            escalate.report('c-one', 'parse', 'sig')
+        b = self.fake.requests[0]['body']
+        self.assertNotIn('last_day', b)
+        last = queue_today
+        first = dt.date.fromisoformat(b['first_day'])
+        self.assertTrue(queue_today - dt.timedelta(days=60) <= first <= last <= queue_today)
+
+    def test_exception_values_are_not_sent(self):
+        try:
+            int('Living-Room-TV.tv')
+        except ValueError as e:
+            escalate.report_exception('c-one', 'app/x.py', 'f', e)
+        try:
+            {}['kitchen-pi.ru']
+        except KeyError as e:
+            escalate.report_exception('c-one', 'app/x.py', 'g', e)
+        text = json.dumps([r['body'] for r in self.fake.requests])
+        self.assertEqual(len(self.fake.requests), 2)
+        for bad in ('Living', 'Room', 'kitchen', '.ru', '.tv'):
+            self.assertNotIn(bad, text)
+
+    def test_fixture_is_cut_by_bytes(self):
+        escalate.report('c-one', 'parse', 'sig', fixture=('notice.txt', '\u00e9' * 12000))
+        self.assertLessEqual(len(self.fake.requests[0]['body']['fixture']['text'].encode()), 16 * 1024)
 
     def test_bad_class_or_name_is_not_sent(self):
         self.assertFalse(escalate.report('c-one', 'boom', 'sig'))
@@ -127,6 +157,18 @@ class Sanitizing(Base):
             self.assertNotIn(bad, out)
         self.assertFalse(re.search(r'[1-9]', out), out)
         self.assertIn('after 00 tries', out)
+
+    def test_other_tlds_and_colon_paths(self):
+        out = escalate.sanitize('x.tv y.ru z.ai w.me file:/home/someone/a see app.py', 200)
+        for bad in ('.tv', '.ru', '.ai', '.me', 'someone'):
+            self.assertNotIn(bad, out)
+        self.assertIn('app.py', out)
+
+    def test_long_input_is_fast(self):
+        import time
+        t = time.time()
+        escalate.sanitize_block('a1' * 20000 + '@' * 20000)
+        self.assertLess(time.time() - t, 2)
 
     def test_report_goes_out_sanitized(self):
         escalate.report('c-one', 'parse', 'failed 404 on 192.0.2.7',
@@ -290,7 +332,7 @@ class Loops(Base):
             raise sqlite3.OperationalError('database is locked')
 
         pauses = self.run_loop(step, 6)
-        self.assertEqual(pauses, [5, 10, 20, 40, 80, 160])
+        self.assertEqual(pauses, [30, 60, 120, 240, 300, 300])
         self.assertEqual(len(self.fake.requests), 1)
         b = self.fake.requests[0]['body']
         self.assertEqual((b['component'], b['error_class'], b['signal']),
@@ -308,7 +350,7 @@ class Loops(Base):
                 raise ValueError('x')
 
         pauses = self.run_loop(step, 5)
-        self.assertEqual(pauses, [5, 10, 30, 5, 10])
+        self.assertEqual(pauses, [30, 60, 30, 30, 60])
 
     def test_healthy_loop_never_reports(self):
         self.assertEqual(self.run_loop(lambda: None, 3), [30, 30, 30])
@@ -328,6 +370,42 @@ class Loops(Base):
             starlink_collector._loop()
         self.assertEqual(n['i'], 3)
         self.assertEqual(len(self.fake.requests), 1)
+
+
+    def test_flows_loop_is_guarded_and_waits_a_full_interval(self):
+        from app import fw_flows_collector as ffc
+        ffc._running = True
+        pauses = []
+
+        def sleep(s):
+            pauses.append(s)
+            if len(pauses) >= 2:
+                ffc._running = False
+
+        with mock.patch.object(ffc, '_collect', side_effect=RuntimeError('boom')), \
+                mock.patch.object(escalate.time, 'sleep', sleep), mock.patch('traceback.print_exc'):
+            ffc._loop()
+        self.assertEqual(pauses, [300, 600])
+        self.assertEqual(self.fake.requests[0]['body']['component'], 'fw-flows-collector')
+
+    def test_fw_collector_poll_once_reports_without_the_key(self):
+        from app import fw_collector
+        with mock.patch.object(fw_collector.fw, 'available', return_value=True), \
+                mock.patch.object(fw_collector, '_sync_devices', side_effect=KeyError('some-device')):
+            fw_collector.poll_once()
+        b = self.fake.requests[0]['body']
+        self.assertEqual((b['component'], b['signal']), ('fw-collector', 'keyerror-sync-devices'))
+        self.assertNotIn('some-device', json.dumps(b))
+
+    def test_collector_safe_jobs_report(self):
+        from app import collector
+        with mock.patch.object(collector.cloudflare_api, 'poll_once', side_effect=ValueError('x')), \
+                mock.patch.object(collector.db, 'aggregate_hourly', side_effect=ValueError('x')), \
+                mock.patch('traceback.print_exc'):
+            collector._safe_cf_edge_poll()
+            collector._safe_aggregate()
+        got = sorted((r['body']['component'], r['body']['pointer']['fn']) for r in self.fake.requests)
+        self.assertEqual(got, [('cf-edge', '_safe_cf_edge_poll'), ('collector', '_safe_aggregate')])
 
 
 class FirewallaHooks(Base):

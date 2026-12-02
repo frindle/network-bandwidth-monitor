@@ -12,11 +12,11 @@ with a 5 s timeout.
 What is sent
   repo, component, error_class (selector|parse|schema|logic|auth|captcha|money|account|policy|rate-limit),
   signal ([a-z0-9-], at most 48), fingerprint (sha256 of component|signal|shape; shape = the sorted field names),
-  count (cumulative), first_day / last_day, and optionally fields (at most 8, values at most 160 characters),
+  count (cumulative), first_day (last_day is left to the queue, whose time zone may differ from UTC), and optionally fields (at most 8, values at most 160 characters),
   fixture ({name, text}, at most 16 KB) and pointer ({files, fn}).
 Everything free-form passes through sanitize() first: URLs, e-mail addresses, user names in user@host, MAC and IP
-addresses, host names, paths and long tokens are replaced by a word, and every digit becomes 0. Device names are never
-passed in. The queue scans the report again and answers 422 when it still looks private.
+addresses, host names, paths and long tokens are replaced by a word, and every digit becomes 0. Exception messages lose their quoted
+values (scrub_exception_text); device names are never passed in. The queue scans the report again and answers 422 when it still looks private.
 
 Rules
   - count, first_day and last_day per fingerprint are kept in escalation_state.json next to the database (DB_PATH's
@@ -28,7 +28,7 @@ Rules
   - The token is never logged; log lines carry only the status and the first 8 characters of the fingerprint.
 
 guarded_loop() is what the collector threads run: an uncaught exception is reported (class logic) and the loop
-keeps going with a growing pause (5 s, doubling, at most 5 min) instead of the thread dying.
+keeps going with a growing pause (the loop's interval, doubling, at most 5 min) instead of the thread dying.
 """
 import datetime as dt
 import hashlib
@@ -91,8 +91,10 @@ _SUBS = (
     (re.compile(r'\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b', re.I), 'mac'),
     (re.compile(r'\b\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?(?::\d+)?\b'), 'ip'),
     (re.compile(r'(?<![\w:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])', re.I), 'ip'),
-    (re.compile(r'(?:(?<=\s)|\A|(?<=[\'"(=]))(?:[A-Za-z]:\\|~?/)[^\s\'"]*'), 'path'),
+    (re.compile(r'(?:(?<=\s)|\A|(?<=[\'"(=:]))(?:[A-Za-z]:\\|~?/)[^\s\'"]*'), 'path'),
     (re.compile(r'\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:%s)\b' % _TLDS, re.I), 'host'),
+    # any other dotted lower-case name (x.tv, x.ru ...) unless it is a plain file name such as app.py
+    (re.compile(r'\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?!(?:py|json|txt|html|xml|js|db|log|yml|yaml|md|sh|cfg|conf|ini)\b)[a-z]{2,24}\b'), 'host'),
     (re.compile(r'(?=[A-Za-z0-9+/_=-]*\d)[A-Za-z0-9+/_=-]{24,}'), 'token'),
 )
 _CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
@@ -101,7 +103,8 @@ _CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 def sanitize(text, limit=MAX_FIELD, digits=True) -> str:
     """One line of text with nothing identifying left in it, every digit a 0 (digits=False: only runs of 4 or more,
     so a status such as 404 stays readable in a signal), cut to `limit`."""
-    s = _CTRL.sub(' ', str(text if text is not None else ''))
+    # cut first: the patterns below are quadratic on long runs without spaces
+    s = _CTRL.sub(' ', str(text if text is not None else '')[:limit * 4 + 64])
     s = ' '.join(s.split())
     for rx, word in _SUBS:
         s = rx.sub(word, s)
@@ -111,8 +114,17 @@ def sanitize(text, limit=MAX_FIELD, digits=True) -> str:
 
 def sanitize_block(text, limit=MAX_FIXTURE) -> str:
     """Same as sanitize() but keeps the line breaks (for a fixture)."""
-    lines = [sanitize(line, 400) for line in str(text or '').splitlines()]
-    return '\n'.join(lines)[:limit]
+    lines = [sanitize(line, 400) for line in str(text or '')[:limit * 2].splitlines()]
+    return '\n'.join(lines).encode()[:limit].decode('utf-8', 'ignore')   # the queue limits bytes, not characters
+
+
+_QUOTED = re.compile(r'(?<!\w)(?:\'[^\']*\'|"[^"]*")')
+
+
+def scrub_exception_text(msg) -> str:
+    """Python puts data values in exception messages (int() of a device name, a KeyError key): every quoted
+    literal becomes 'str' before the usual sanitizing."""
+    return _QUOTED.sub("'str'", str(msg))
 
 
 def slug(text, limit=MAX_SIGNAL) -> str:
@@ -209,10 +221,13 @@ def _day(ts):
 
 def _payload(repo, component, error_class, signal, fp, rec, fields, fixture, pointer, now):
     today = _day(now)
-    first = max(dt.date.fromisoformat(rec['first_day']), today - dt.timedelta(days=59))
+    # last_day is left out (the queue then uses its own today): UTC can be a day ahead of the queue's time zone.
+    # first_day stays at least a day behind UTC so it is never in the future there either.
+    first = min(dt.date.fromisoformat(rec['first_day']), today - dt.timedelta(days=1))
+    first = max(first, today - dt.timedelta(days=58))
     body = {'repo': repo, 'component': component, 'error_class': error_class, 'signal': signal,
             'fingerprint': fp, 'count': min(int(rec['count']), 100000),
-            'first_day': first.isoformat(), 'last_day': today.isoformat()}
+            'first_day': first.isoformat()}
     if fields:
         body['fields'] = fields
     if fixture:
@@ -305,24 +320,27 @@ def report_exception(component, file, fn, exc, error_class='logic') -> bool:
             name = os.path.basename(fr.filename)
             where = f'app/{name}' if os.path.exists(os.path.join(os.path.dirname(__file__), name)) else name
             frames.append(f'{where} in {fr.name}')
-        text = '\n'.join(frames + [f'{etype}: {exc}'])
+        msg = scrub_exception_text(exc)
+        text = '\n'.join(frames + [f'{etype}: {msg}'])
         return report(component, error_class, f'{etype}-{fn}',
-                      fields={'exception': etype, 'function': fn, 'message': str(exc)},
+                      fields={'exception': etype, 'function': fn, 'message': msg},
                       fixture=('traceback.txt', text), pointer={'files': [file], 'fn': fn})
     except Exception:
         return False
 
 
-def guarded_loop(component, file, fn, step, *, interval, running, sleep=time.sleep, backoff_max=300):
+def guarded_loop(component, file, fn, step, *, interval, running, sleep=None, backoff_max=300):
     """Run step() every `interval` seconds while running() is true. An exception is reported and the loop goes on,
-    pausing 5 s, then twice as long each time in a row, at most backoff_max."""
+    pausing `interval`, then twice as long each time in a row, at most backoff_max (never shorter than the normal
+    pause, so a persistent failure is not retried faster than a healthy loop runs)."""
     delay = 0
+    sleep = sleep or time.sleep          # looked up now, so a patched time.sleep applies
     while running():
         try:
             step()
             delay, wait = 0, interval
         except Exception as e:
             report_exception(component, file, fn, e)
-            delay = min(backoff_max, max(5, delay * 2))
+            delay = min(backoff_max, max(interval, delay * 2))
             wait = delay
         sleep(wait)
