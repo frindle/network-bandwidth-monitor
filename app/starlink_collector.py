@@ -8,6 +8,8 @@ import threading
 import time
 
 import app.database as db
+import app.escalate as escalate
+from app.firewalla import _classify_ssh_error
 
 _SSH_KEY  = os.environ.get('STARLINK_SSH_KEY', '/root/.ssh/id_firewalla')
 _SSH_OPTS = [
@@ -75,6 +77,9 @@ def _read_wan() -> dict:
                 return out
             else:
                 last_err = f'SSH exit {result.returncode}: {result.stderr.strip()[:200]}'
+                if _classify_ssh_error(result.returncode, result.stderr) == 'auth_failed':
+                    escalate.report('firewalla-ssh', 'auth', 'ssh-auth-failed-starlink',
+                                    pointer={'files': ['app/starlink_collector.py'], 'fn': '_read_wan'})
         except Exception as e:
             last_err = str(e)
         if attempt < 2:
@@ -107,10 +112,8 @@ def _sample():
 
 
 def _loop():
-    global _running
-    while _running:
-        _sample()
-        time.sleep(30)
+    escalate.guarded_loop('starlink-collector', 'app/starlink_collector.py', '_sample', _sample,
+                          interval=30, running=lambda: _running)
 
 
 def available() -> bool:
