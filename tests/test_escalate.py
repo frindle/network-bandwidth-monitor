@@ -134,8 +134,30 @@ class Payload(Base):
             self.assertNotIn(bad, text)
 
     def test_fixture_is_cut_by_bytes(self):
-        escalate.report('c-one', 'parse', 'sig', fixture=('notice.txt', '\u00e9' * 12000))
-        self.assertLessEqual(len(self.fake.requests[0]['body']['fixture']['text'].encode()), 16 * 1024)
+        # many short lines, so the per-line cut does not keep it small: two-byte characters past 16 KB
+        escalate.report('c-one', 'parse', 'sig', fixture=('notice.txt', '\n'.join(['\u00e9' * 100] * 300)))
+        sent = self.fake.requests[0]['body']['fixture']['text'].encode()
+        self.assertLessEqual(len(sent), 16 * 1024)
+        self.assertGreater(len(sent), 15 * 1024)
+        sent.decode('utf-8')           # never cut inside a character
+
+    def test_a_record_without_first_day_still_sends(self):
+        escalate.report('c-one', 'parse', 'sig')
+        st = escalate._load()
+        fp = next(iter(st))
+        del st[fp]['first_day']
+        st[fp]['last_sent'] = 0
+        st[fp]['last_try'] = 0
+        self.assertTrue(escalate.report('c-one', 'parse', 'sig'))
+        self.assertEqual(len(self.fake.requests), 2)
+        self.assertIn('first_day', self.fake.requests[1]['body'])
+
+    def test_a_redirect_is_not_followed_or_counted_as_sent(self):
+        self.fake.statuses = [302, 302]
+        escalate.report('c-one', 'parse', 'sig')
+        rec = next(iter(escalate._load().values()))
+        self.assertNotIn('last_sent', rec)
+        self.assertEqual(len(self.fake.requests), 2)    # the POST and its one retry; no GET to a new location
 
     def test_bad_class_or_name_is_not_sent(self):
         self.assertFalse(escalate.report('c-one', 'boom', 'sig'))
@@ -252,7 +274,7 @@ class Rules(Base):
             seen['t'] = timeout
             raise OSError('down')
 
-        with mock.patch.object(escalate.urllib.request, 'urlopen', fake_open):
+        with mock.patch.object(escalate._OPENER, 'open', fake_open):
             escalate.report('c-one', 'parse', 'sig')
         self.assertEqual(seen['t'], 5)
 
@@ -263,7 +285,7 @@ class Rules(Base):
             calls.append(1)
             raise OSError('refused')
 
-        with mock.patch.object(escalate.urllib.request, 'urlopen', boom):
+        with mock.patch.object(escalate._OPENER, 'open', boom):
             self.assertTrue(escalate.report('c-one', 'parse', 'sig'))
         self.assertEqual(len(calls), 2)
 

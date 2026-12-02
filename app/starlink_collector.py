@@ -50,6 +50,7 @@ def _read_wan() -> dict:
         return {}
     pattern = '|'.join(f'{i}:' for i in _WAN_IFACES)
     last_err = ''
+    auth_reported = False
     for attempt in range(3):
         try:
             result = subprocess.run(
@@ -77,7 +78,8 @@ def _read_wan() -> dict:
                 return out
             else:
                 last_err = f'SSH exit {result.returncode}: {result.stderr.strip()[:200]}'
-                if _classify_ssh_error(result.returncode, result.stderr) == 'auth_failed':
+                if _classify_ssh_error(result.returncode, result.stderr) == 'auth_failed' and not auth_reported:
+                    auth_reported = True       # once per sample, not once per SSH attempt
                     escalate.report('firewalla-ssh', 'auth', 'ssh-auth-failed-starlink',
                                     pointer={'files': ['app/starlink_collector.py'], 'fn': '_read_wan'})
         except Exception as e:

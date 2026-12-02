@@ -223,7 +223,11 @@ def _payload(repo, component, error_class, signal, fp, rec, fields, fixture, poi
     today = _day(now)
     # last_day is left out (the queue then uses its own today): UTC can be a day ahead of the queue's time zone.
     # first_day stays at least a day behind UTC so it is never in the future there either.
-    first = min(dt.date.fromisoformat(rec['first_day']), today - dt.timedelta(days=1))
+    try:
+        first = dt.date.fromisoformat(str(rec.get('first_day') or ''))
+    except ValueError:
+        first = today                  # a missing or bad record must not stop this fingerprint for good
+    first = min(first, today - dt.timedelta(days=1))
     first = max(first, today - dt.timedelta(days=58))
     body = {'repo': repo, 'component': component, 'error_class': error_class, 'signal': signal,
             'fingerprint': fp, 'count': min(int(rec['count']), 100000),
@@ -237,15 +241,24 @@ def _payload(repo, component, error_class, signal, fp, rec, fields, fixture, poi
     return body
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is a misconfigured queue URL: urllib would follow it as a GET and carry the token along."""
+    def redirect_request(self, *a, **k):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _post(url, token, body):
-    """-> HTTP status, or 0 for a network error."""
+    """-> HTTP status, or 0 for a network error or a redirect (retried later, never counted as sent)."""
     req = urllib.request.Request(url + ROUTE, data=json.dumps(body).encode(), method='POST',
                                  headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
-            return r.status
+        with _OPENER.open(req, timeout=TIMEOUT_S) as r:
+            return r.status if r.status < 300 else 0
     except urllib.error.HTTPError as e:
-        return e.code
+        return 0 if 300 <= e.code < 400 else e.code
     except Exception:
         return 0
 
@@ -290,6 +303,7 @@ def report(component, error_class, signal, *, fields=None, fixture=None, pointer
         today = _day(now).isoformat()
         with _lock:
             rec = _load().setdefault(fp, {'count': 0, 'first_day': today})
+            rec.setdefault('first_day', today)
             rec['count'] = int(rec.get('count') or 0) + 1
             rec['last_day'] = today
             due = (not rec.get('blocked')
