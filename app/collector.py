@@ -9,6 +9,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 import app.database as db
 import app.cloudflare_api as cloudflare_api
+import app.escalate as escalate
 
 NET_BASE      = os.environ.get('NET_BASE', '/host/net')
 NET_DEV       = f'{NET_BASE}/dev'
@@ -270,9 +271,10 @@ def _safe_collect_bandwidth():
     try:
         collect_bandwidth()
         _last_bw_ts = int(time.time())
-    except Exception:
+    except Exception as e:
         import traceback
         traceback.print_exc()
+        escalate.report_exception('collector', 'app/collector.py', '_safe_collect_bandwidth', e)
 
 
 def _safe_collect_connections():
@@ -280,26 +282,29 @@ def _safe_collect_connections():
     try:
         collect_connections()
         _last_conn_ts = int(time.time())
-    except Exception:
+    except Exception as e:
         import traceback
         traceback.print_exc()
+        escalate.report_exception('collector', 'app/collector.py', '_safe_collect_connections', e)
 
 
 def _safe_aggregate():
     try:
         db.aggregate_hourly()
-    except Exception:
+    except Exception as e:
         import traceback
         traceback.print_exc()
+        escalate.report_exception('collector', 'app/collector.py', '_safe_aggregate', e)
 
 
 def _safe_cf_edge_poll():
     # Cloudflare GraphQL analytics — only runs when a token + zone are configured.
     try:
         cloudflare_api.poll_once()
-    except Exception:
+    except Exception as e:
         import traceback
         traceback.print_exc()
+        escalate.report_exception('cf-edge', 'app/collector.py', '_safe_cf_edge_poll', e)
 
 
 def stop():

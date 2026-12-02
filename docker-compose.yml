@@ -12,6 +12,7 @@ services:
       - /proc/1/net:/host/net:ro
       - /root/.ssh/id_firewalla:/root/.ssh/id_firewalla:ro
       - netmon_data:/data
+    # .env also carries the ESCALATION_QUEUE_URL / _TOKEN / ESCALATION_REPO error-reporting settings (optional)
     env_file: .env
     networks:
       br0:

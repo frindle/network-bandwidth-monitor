@@ -6,6 +6,7 @@ import threading
 import time
 
 import app.database as db
+import app.escalate as escalate
 import app.firewalla as fw
 
 _lock    = threading.Lock()
@@ -38,15 +39,13 @@ def poll_once():
         return
     try:
         _sync_devices()
-    except Exception:
-        pass
+    except Exception as e:
+        escalate.report_exception('fw-collector', 'app/fw_collector.py', '_sync_devices', e)
 
 
 def _loop():
-    global _running
-    while _running:
-        poll_once()
-        time.sleep(300)  # every 5 minutes
+    escalate.guarded_loop('fw-collector', 'app/fw_collector.py', '_loop', poll_once,
+                          interval=300, running=lambda: _running)  # every 5 minutes
 
 
 def start():
