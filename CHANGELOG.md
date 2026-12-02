@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Error reporting to the local-fix queue** (`app/escalate.py`, optional, off unless `ESCALATION_QUEUE_URL`, `ESCALATION_QUEUE_TOKEN` and `ESCALATION_REPO` are set). Uncaught exceptions in the collector threads, a changed `/v1/flow` answer, non-JSON Firewalla answers and SSH auth failures are reported, sanitized and rate limited.
+- CI runs the test suite on every pull request.
+
+### Fixed
+- A collector thread that raised (for example the Starlink sampler on a locked database) used to die silently. The loops now report the error and keep running with a backoff.
+
 ## [0.14.2] - 2026-11-19
 
 ### Fixed
