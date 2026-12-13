@@ -9,6 +9,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 import app.database as db
 import app.cloudflare_api as cloudflare_api
+import app.escalate as escalate
 
 NET_BASE      = os.environ.get('NET_BASE', '/host/net')
 NET_DEV       = f'{NET_BASE}/dev'
@@ -193,8 +194,18 @@ def collect_connections():
     try:
         with open(NET_CONNTRACK) as f:
             lines = f.readlines()
-    except OSError:
+    except OSError as e:
+        print(f'[collector] failed to read {NET_CONNTRACK}: {e}')
         return
+    if not lines:
+        # conn_sample_count/fw_conn stayed at 0 with no visible error —
+        # this is why: the mounted conntrack file itself was empty when
+        # read, so every cycle "succeeds" processing zero lines. Root
+        # cause is host-side (the /proc/1/net:/host/net mount, or
+        # nf_conntrack tracking itself), not something this code can fix
+        # — but it was silent before, so at least log it. Investigating
+        # live 2026-07-31 — remove once resolved.
+        print(f'[collector] {NET_CONNTRACK} read 0 lines this cycle')
 
     new_state  = {}
     conn_deltas = []
@@ -260,9 +271,10 @@ def _safe_collect_bandwidth():
     try:
         collect_bandwidth()
         _last_bw_ts = int(time.time())
-    except Exception:
+    except Exception as e:
         import traceback
         traceback.print_exc()
+        escalate.report_exception('collector', 'app/collector.py', '_safe_collect_bandwidth', e)
 
 
 def _safe_collect_connections():
@@ -270,26 +282,29 @@ def _safe_collect_connections():
     try:
         collect_connections()
         _last_conn_ts = int(time.time())
-    except Exception:
+    except Exception as e:
         import traceback
         traceback.print_exc()
+        escalate.report_exception('collector', 'app/collector.py', '_safe_collect_connections', e)
 
 
 def _safe_aggregate():
     try:
         db.aggregate_hourly()
-    except Exception:
+    except Exception as e:
         import traceback
         traceback.print_exc()
+        escalate.report_exception('collector', 'app/collector.py', '_safe_aggregate', e)
 
 
 def _safe_cf_edge_poll():
     # Cloudflare GraphQL analytics — only runs when a token + zone are configured.
     try:
         cloudflare_api.poll_once()
-    except Exception:
+    except Exception as e:
         import traceback
         traceback.print_exc()
+        escalate.report_exception('cf-edge', 'app/collector.py', '_safe_cf_edge_poll', e)
 
 
 def stop():

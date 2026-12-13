@@ -9,15 +9,20 @@ import app.cloudflare as cloudflare
 import app.cloudflare_api as cloudflare_api
 import app.collector as collector
 import app.database as db
+import app.settings_secrets as settings_secrets
 import app.fw_collector as fw_collector
 import app.fw_flows_collector as fw_flows_collector
 import app.firewalla as firewalla
 import app.resolver as resolver
 import app.starlink_collector as starlink_collector
 
-VERSION = '0.14.0'
+VERSION = '0.14.2'
 
 app = Flask(__name__)
+
+# Telegraf metrics exporter (line-protocol at /api/metrics) for the shared TIG stack
+from app.metrics import bp as _metrics_bp
+app.register_blueprint(_metrics_bp)
 
 _RANGES = {
     '1h':  3600,        '6h':  21600,
@@ -368,8 +373,14 @@ def devices():
             'last_seen':   r['last_seen'],
         })
 
-    # Secondary: pull device traffic from fw_conn_hourly when conn_hourly is empty
-    if not rows and firewalla.available() and db.has_fw_connections(since):
+    # Secondary: pull device traffic from fw_conn_hourly for any device conntrack
+    # didn't see. NOTE: this used to be gated on `not rows` ("only when conntrack
+    # has nothing at all"), which meant it never fired in practice — Unraid's own
+    # conntrack table always has at least Unraid's own traffic, so every other LAN
+    # device tracked only via Firewalla was silently dropped. The per-IP `seen_ips`
+    # check below already prevents double-counting, so this just needs to run
+    # whenever Firewalla data exists.
+    if firewalla.available() and db.has_fw_connections(since):
         fw_rows = db.query_fw_connections(since, limit=2000)
         device_traffic = {}
         for r in fw_rows:
@@ -528,15 +539,13 @@ _SETTING_KEYS = ['firewalla_ip', 'firewalla_ssh_ip', 'local_subnet', 'cf_tunnel_
 @app.route('/api/settings', methods=['GET'])
 def get_settings():
     vals = db.get_all_settings(_SETTING_KEYS)
-    return jsonify(vals)
+    return jsonify(settings_secrets.public_view(vals))
 
 @app.route('/api/settings', methods=['POST'])
 def save_settings():
-    body = request.get_json(force=True)
-    for key in _SETTING_KEYS:
-        if key in body:
-            val = body[key].strip() if body[key] else None
-            db.set_setting(key, val)
+    body = request.get_json(force=True) or {}
+    for key, val in settings_secrets.updates(body, _SETTING_KEYS).items():
+        db.set_setting(key, val)
     return jsonify({'ok': True})
 
 @app.route('/api/settings/fw_test')

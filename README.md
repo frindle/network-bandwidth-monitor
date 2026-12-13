@@ -59,8 +59,14 @@ Navigate to `http://10.0.9.47:8080` in your browser.
 | `NET_BASE`              | `/host/net`                | Base path for `/proc/net` files                |
 | `LOCAL_SUBNET`          | `10.0.0.0/20`             | RFC1918 subnet for local/external classification|
 | `IGNORE_INTERFACES`     | (empty)                    | Comma-separated interface names to skip         |
-| `CF_TUNNEL_CONTAINER`   | `CloudflareTunnel`         | Exact Docker container name for cloudflared     |
+| `CF_TUNNEL_IP`          | (empty)                    | Static macvlan IP of the cloudflared container — required for the local CF Tunnel view (or set "CF Tunnel IP" in dashboard Settings instead) |
 | `STARLINK_SSH_KEY`      | `/root/.ssh/id_firewalla`  | SSH key path for Firewalla WAN counter access   |
+
+Note: `CF_TUNNEL_CONTAINER` (container-name matching) was removed in v0.12.0 when Docker
+container tracking was dropped in favor of Firewalla-based device tracking; CF Tunnel
+traffic is now identified by source IP instead. If `CF_TUNNEL_IP` (or the Settings field)
+isn't set, cloudflared's forwarded traffic is silently dropped — it won't appear anywhere,
+not even as a generic destination, because it's local-to-local traffic.
 
 ## Firewalla integration (optional)
 
@@ -85,6 +91,16 @@ To enable, create a Cloudflare API token with **Zone -> Analytics -> Read** perm
 Notes:
 - Works on the **Free** plan. Cloudflare's own retention for this dataset is short, but the app stores its own hourly history in SQLite, so history accumulates from when you enable it.
 - Rate limits are a non-issue: Cloudflare allows ~300 GraphQL queries per 5 min; this polls once per hour per zone.
+
+## Error reporting (optional)
+
+When `ESCALATION_QUEUE_URL`, `ESCALATION_QUEUE_TOKEN` and `ESCALATION_REPO` are all set (in `.env`, which the container loads), the app reports the code-fixable errors it keeps hitting to a local-fix queue, which turns them into one GitHub issue per problem on `ESCALATION_REPO`. Leave any of them empty and reporting is off.
+
+- What is reported: an uncaught exception in a collector thread (the thread now keeps running, pausing for its loop interval between failures, doubling up to 5 min, instead of dying), a changed or failing Firewalla `/v1/flow` answer, a Firewalla answer that is not JSON, and Firewalla SSH authentication failures (those need a person, not a code fix).
+- What is sent: a component name, an error class, a short signal, a fingerprint, a count and the first day (the queue sets the last day), plus a few sanitized fields and a traceback of function names. IP and MAC addresses, host names, paths, user names and long tokens are removed and digits become 0. The queue refuses anything that still looks private (422), and that report is never sent again.
+- Limits: at most one report per fingerprint per hour, 5 s timeout, failures never reach the collectors. Counts persist in `escalation_state.json` next to the database.
+
+The code is in `app/escalate.py`.
 
 ## Notes
 

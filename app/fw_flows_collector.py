@@ -6,6 +6,7 @@ import threading
 import time
 
 import app.database as db
+import app.escalate as escalate
 import app.firewalla as fw
 
 _lock    = threading.Lock()
@@ -81,14 +82,16 @@ def start():
 
 
 def _loop():
-    global _running
-    while _running:
+    def step():
         try:
             _collect()
         except Exception:
             import traceback
             traceback.print_exc()
-        time.sleep(300)
+            raise
+
+    escalate.guarded_loop('fw-flows-collector', 'app/fw_flows_collector.py', '_collect', step,
+                          interval=300, running=lambda: _running)
 
 
 def stop():
