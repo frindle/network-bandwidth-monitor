@@ -3,6 +3,8 @@ import os
 import subprocess
 import time
 
+import app.escalate as escalate
+
 # SSH into Firewalla and curl the local API (app-local.js on 127.0.0.1:8834).
 # Each call is a fresh SSH connection — no persistent tunnel to maintain.
 
@@ -76,11 +78,16 @@ def _ssh_curl(path: str, timeout: int = 10) -> dict | list:
         stderr    = result.stderr.strip()[:300]
         err_type  = _classify_ssh_error(result.returncode, stderr)
         _log_poll(False, latency_ms, err_type, stderr)
+        if err_type == 'auth_failed':
+            escalate.report('firewalla-ssh', 'auth', 'ssh-auth-failed',
+                            pointer={'files': ['app/firewalla.py'], 'fn': '_ssh_curl'})
         raise RuntimeError(f'SSH exit {result.returncode}: {stderr[:200]}')
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError as e:
         _log_poll(False, latency_ms, 'bad_response', f'JSON decode failed: {e}')
+        escalate.report('firewalla-api', 'parse', 'json-decode-' + path.split('?')[0].strip('/').replace('/', '-'),
+                        pointer={'files': ['app/firewalla.py'], 'fn': '_ssh_curl'})
         raise RuntimeError(f'Bad response from Firewalla: {e}')
     _log_poll(True, latency_ms)
     return data
@@ -109,13 +116,58 @@ def get_devices() -> list:
         return []
 
 
+# /v1/flow has answered {message, error} on every 5-min poll since at least July, so fw_conn_hourly stays
+# empty. Log the box's own error text so the cause is visible, but only once an hour instead of every poll.
+_FLOW_PROBLEM_EVERY_S = 3600
+_flow_problem_logged_at = 0.0
+
+
+def _report_flow_shape(data: dict):
+    """/v1/flow answered, but not with flows: an HTTP error body (class schema, signal flow-http-<status>) or a
+    dict with neither a flows nor a result key (flow-no-flows-key)."""
+    err = data.get('error')
+    status = err.get('status') if isinstance(err, dict) else data.get('status')
+    if isinstance(status, int) and not isinstance(status, bool):
+        signal = f'flow-http-{status}'
+    elif 'message' in data or 'error' in data:
+        signal = 'flow-error-body'
+    else:
+        signal = 'flow-no-flows-key'
+    escalate.report('firewalla-flow', 'schema', signal,
+                    fields={'keys': ','.join(sorted(str(k) for k in data)[:8])},
+                    pointer={'files': ['app/firewalla.py'], 'fn': 'get_flows'})
+
+
+def _log_flow_problem(data: dict, now: float = None) -> bool:
+    """Print why /v1/flow gave no flows, at most once per _FLOW_PROBLEM_EVERY_S. True when a line was printed."""
+    global _flow_problem_logged_at
+    now = time.time() if now is None else now
+    if now - _flow_problem_logged_at < _FLOW_PROBLEM_EVERY_S:
+        return False
+    _flow_problem_logged_at = now
+    if 'message' in data or 'error' in data:
+        text = ' | '.join(f'{k}={str(data.get(k))[:200]}' for k in ('message', 'error') if k in data)
+        print(f'[fw_flows] /v1/flow returned an error (logged once an hour): {text}')
+    else:
+        print(f'[fw_flows] /v1/flow returned a dict with no flows/result key (logged once an hour). '
+              f'Keys present: {list(data.keys())}')
+    return True
+
+
 def get_flows(begin: int, end: int, count: int = 500) -> list:
     try:
         data = _ssh_curl(f'/v1/flow?begin={begin}&end={end}&count={count}', timeout=15)
         if isinstance(data, dict):
-            return data.get('flows', data.get('result', []))
+            flows = data.get('flows', data.get('result', []))
+            if not flows and 'flows' not in data and 'result' not in data:
+                _log_flow_problem(data)
+                _report_flow_shape(data)
+            return flows
+        if not data:
+            print(f'[fw_flows] /v1/flow returned falsy non-dict: {data!r}')
         return data or []
-    except Exception:
+    except Exception as e:
+        print(f'[fw_flows] get_flows failed: {type(e).__name__}: {e}')
         return []
 
 
@@ -128,12 +180,22 @@ def get_stats(begin: int, end: int) -> dict:
 
 # ── quarantine / DAP policy ──────────────────────────────────────────────────
 # Firewalla's local API has no endpoint for this — it lives only in the
-# box's own redis. Confirmed by hand (2026-07-18): a device's "quarantine"
-# boolean is a red herring (stays false); the thing that actually isolates a
-# new device is policy:mac:<MAC>.dap.localAclState == "learning". Approving a
-# device in the Firewalla app doesn't touch that dap blob at all — it just
-# reassigns the device's "tags" field to a real group ID. So automation here
-# means writing "tags", not trying to reconstruct the dap JSON.
+# box's own redis. Originally (2026-07-18) this used
+# policy:mac:<MAC>.dap.localAclState == "learning" as the quarantine signal.
+# That was wrong and is why the dashboard showed ~57 "quarantined" devices
+# that weren't actually isolated: "dap" is Firewalla's Dynamic ACL /
+# traffic-learning feature (see firewalla/firewalla test/test_dap_analyze_
+# device.js upstream) — localAclState cycles learning -> optimizing ->
+# not_applicable as part of normal per-device traffic profiling for MOST
+# devices on the network, unrelated to whether a device is actually blocked.
+# Every device mid-profiling read as "quarantined".
+#
+# The real signal is tag membership: Firewalla's built-in "Quarantine" group.
+# approve_device() below already works by reassigning a device's "tags"
+# field away from that group (confirmed by diffing policy:mac:<MAC> before/
+# after an in-app approval), and list_tags() already special-cases excluding
+# the group named "Quarantine" from the picker — so a device is quarantined
+# iff its tags include that group's ID. No dap parsing needed.
 
 def _ssh_run(remote_cmd: str, timeout: int = 15) -> str:
     ip = _ip()
@@ -148,35 +210,53 @@ def _ssh_run(remote_cmd: str, timeout: int = 15) -> str:
     return result.stdout
 
 
-_QUARANTINE_SCAN = (
+_DEVICE_TAGS_SCAN = (
     "for k in $(redis-cli --scan --pattern 'policy:mac:*'); do "
     "mac=${k#policy:mac:}; "
     "tags=$(redis-cli hget \"$k\" tags); "
-    "acl=$(redis-cli hget \"$k\" dap | grep -o '\"localAclState\":\"[a-z]*\"' | head -1 | cut -d'\"' -f4); "
-    "echo \"${mac}|${tags}|${acl}\"; "
+    "echo \"${mac}|${tags}\"; "
     "done"
 )
 
 
-def list_quarantined_devices() -> list[dict]:
-    """Devices still in Firewalla's default DAP 'learning' (isolated) state."""
+def _find_quarantine_tag_id() -> str | None:
+    """Resolve the built-in 'Quarantine' group's tag ID (unlike list_tags(),
+    this does NOT exclude it — it's looking for exactly that one)."""
     try:
-        out = _ssh_run(_QUARANTINE_SCAN)
+        out = _ssh_run(_TAG_SCAN)
+    except Exception:
+        return None
+    for line in out.splitlines():
+        if '|' not in line:
+            continue
+        tid, name = line.split('|', 1)
+        if _redis_unescape(name).strip().lower() == 'quarantine':
+            return tid.strip()
+    return None
+
+
+def list_quarantined_devices() -> list[dict]:
+    """Devices currently in Firewalla's built-in 'Quarantine' tag group."""
+    qid = _find_quarantine_tag_id()
+    if not qid:
+        return []
+    try:
+        out = _ssh_run(_DEVICE_TAGS_SCAN)
     except Exception:
         return []
     result = []
     for line in out.splitlines():
-        parts = line.split('|', 2)
-        if len(parts) != 3:
+        parts = line.split('|', 1)
+        if len(parts) != 2:
             continue
-        mac, tags_raw, acl = parts
-        if acl != 'learning':
-            continue
+        mac, tags_raw = parts
         try:
             tags = json.loads(tags_raw) if tags_raw else []
         except json.JSONDecodeError:
             tags = []
-        result.append({'mac': mac, 'tags': tags, 'acl_state': acl})
+        if qid not in tags:
+            continue
+        result.append({'mac': mac, 'tags': tags})
     return result
 
 

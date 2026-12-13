@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Error reporting to the local-fix queue** (`app/escalate.py`, optional, off unless `ESCALATION_QUEUE_URL`, `ESCALATION_QUEUE_TOKEN` and `ESCALATION_REPO` are set). Uncaught exceptions in the collector threads, a changed `/v1/flow` answer, non-JSON Firewalla answers and SSH auth failures are reported, sanitized and rate limited.
+- CI runs the test suite on every pull request.
+
+### Fixed
+- A collector thread that raised (for example the Starlink sampler on a locked database) used to die silently. The loops now report the error and keep running with a backoff.
+
+## [0.14.2] - 2026-11-19
+
+### Fixed
+- **Flow collector logs the firewall's own error text, once an hour.** `/v1/flow` has answered `{message, error}` on every 5-minute poll, so flow tables stay empty, and the log printed only the key names about 300 times a day. It now prints the message and error (each cut to 200 characters) at most once an hour, and an empty `flows` list is no longer reported as a problem.
+
+## [0.14.1] - 2026-11-16
+
+### Security
+- **The Cloudflare API token is now write-only.** `GET /api/settings` used to return it in plain text to anyone on the LAN. It now returns `cf_api_token_set: true/false` instead, and the Settings form shows "Saved (leave blank to keep)". Saving with the field blank keeps the stored token; send `cf_api_token_clear: true` to remove it.
+
 ## [0.14.0] - 2026-07-18
 
 ### Added
