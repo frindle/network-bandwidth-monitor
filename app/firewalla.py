@@ -3,6 +3,8 @@ import os
 import subprocess
 import time
 
+import app.escalate as escalate
+
 # SSH into Firewalla and curl the local API (app-local.js on 127.0.0.1:8834).
 # Each call is a fresh SSH connection — no persistent tunnel to maintain.
 
@@ -76,11 +78,16 @@ def _ssh_curl(path: str, timeout: int = 10) -> dict | list:
         stderr    = result.stderr.strip()[:300]
         err_type  = _classify_ssh_error(result.returncode, stderr)
         _log_poll(False, latency_ms, err_type, stderr)
+        if err_type == 'auth_failed':
+            escalate.report('firewalla-ssh', 'auth', 'ssh-auth-failed',
+                            pointer={'files': ['app/firewalla.py'], 'fn': '_ssh_curl'})
         raise RuntimeError(f'SSH exit {result.returncode}: {stderr[:200]}')
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError as e:
         _log_poll(False, latency_ms, 'bad_response', f'JSON decode failed: {e}')
+        escalate.report('firewalla-api', 'parse', 'json-decode-' + path.split('?')[0].strip('/').replace('/', '-'),
+                        pointer={'files': ['app/firewalla.py'], 'fn': '_ssh_curl'})
         raise RuntimeError(f'Bad response from Firewalla: {e}')
     _log_poll(True, latency_ms)
     return data
@@ -115,6 +122,22 @@ _FLOW_PROBLEM_EVERY_S = 3600
 _flow_problem_logged_at = 0.0
 
 
+def _report_flow_shape(data: dict):
+    """/v1/flow answered, but not with flows: an HTTP error body (class schema, signal flow-http-<status>) or a
+    dict with neither a flows nor a result key (flow-no-flows-key)."""
+    err = data.get('error')
+    status = err.get('status') if isinstance(err, dict) else data.get('status')
+    if isinstance(status, int) and not isinstance(status, bool):
+        signal = f'flow-http-{status}'
+    elif 'message' in data or 'error' in data:
+        signal = 'flow-error-body'
+    else:
+        signal = 'flow-no-flows-key'
+    escalate.report('firewalla-flow', 'schema', signal,
+                    fields={'keys': ','.join(sorted(str(k) for k in data)[:8])},
+                    pointer={'files': ['app/firewalla.py'], 'fn': 'get_flows'})
+
+
 def _log_flow_problem(data: dict, now: float = None) -> bool:
     """Print why /v1/flow gave no flows, at most once per _FLOW_PROBLEM_EVERY_S. True when a line was printed."""
     global _flow_problem_logged_at
@@ -138,6 +161,7 @@ def get_flows(begin: int, end: int, count: int = 500) -> list:
             flows = data.get('flows', data.get('result', []))
             if not flows and 'flows' not in data and 'result' not in data:
                 _log_flow_problem(data)
+                _report_flow_shape(data)
             return flows
         if not data:
             print(f'[fw_flows] /v1/flow returned falsy non-dict: {data!r}')
