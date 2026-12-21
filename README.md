@@ -106,5 +106,5 @@ The code is in `app/escalate.py`.
 
 - **conntrack availability**: Connection tracking requires the `nf_conntrack` kernel module (loaded automatically by Docker/iptables on Unraid). If the file doesn't exist, bandwidth stats still work fine — the connections panel will just be empty.
 - **macvlan + shim**: Unraid automatically creates a `shim-br0` interface so the host can reach macvlan container IPs directly. No extra configuration needed.
-- **Data location**: SQLite database is in a named Docker volume (`netmon_data`). Back it up with `docker run --rm -v netmon_data:/data -v $(pwd):/out alpine tar czf /out/netmon_backup.tar.gz /data`.
+- **Data location**: SQLite database is bind-mounted at `/mnt/user/appdata/netmon/data` (covered by appdata backups).
 - **Graceful shutdown**: The app now handles SIGTERM/SIGINT signals properly — collectors stop cleanly before the container exits.
