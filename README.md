@@ -61,6 +61,8 @@ Navigate to `http://10.0.9.47:8080` in your browser.
 | `IGNORE_INTERFACES`     | (empty)                    | Comma-separated interface names to skip         |
 | `CF_TUNNEL_IP`          | (empty)                    | Static macvlan IP of the cloudflared container — required for the local CF Tunnel view (or set "CF Tunnel IP" in dashboard Settings instead) |
 | `STARLINK_SSH_KEY`      | `/root/.ssh/id_firewalla`  | SSH key path for Firewalla WAN counter access   |
+| `WAN_TARGETS`           | `1.1.1.1,9.9.9.9`          | Comma-separated IPs pinged for WAN outage detection (`/api/wan`; a setting `wan_targets` overrides) |
+| `WAN_INTERVAL_S`        | `15`                       | Seconds between WAN probes (min 5; setting `wan_interval_s` overrides) |
 
 Note: `CF_TUNNEL_CONTAINER` (container-name matching) was removed in v0.12.0 when Docker
 container tracking was dropped in favor of Firewalla-based device tracking; CF Tunnel

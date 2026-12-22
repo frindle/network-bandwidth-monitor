@@ -128,7 +128,18 @@ def init_db():
                 hit_count   INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (hour_ts, source_ip, remote_ip, protocol, remote_port)
             );
+            CREATE TABLE IF NOT EXISTS wan_probe (
+                ts      INTEGER NOT NULL,
+                target  TEXT    NOT NULL,
+                rtt_ms  REAL
+            );
+            CREATE TABLE IF NOT EXISTS wan_outage (
+                start_ts   INTEGER PRIMARY KEY,
+                end_ts     INTEGER,
+                duration_s INTEGER
+            );
 
+            CREATE INDEX IF NOT EXISTS idx_wan_probe_ts    ON wan_probe(ts);
             CREATE INDEX IF NOT EXISTS idx_bw_raw_ts       ON bw_raw(ts);
             CREATE INDEX IF NOT EXISTS idx_bw_hourly_ts    ON bw_hourly(hour_ts);
             CREATE INDEX IF NOT EXISTS idx_conn_ht_ts      ON conn_hourly(hour_ts);

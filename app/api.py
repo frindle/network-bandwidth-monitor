@@ -15,6 +15,7 @@ import app.fw_flows_collector as fw_flows_collector
 import app.firewalla as firewalla
 import app.resolver as resolver
 import app.starlink_collector as starlink_collector
+import app.wan_probe as wan_probe
 
 VERSION = '0.14.2'
 
@@ -656,6 +657,11 @@ def fw_flows_debug():
     return jsonify({'count': len(flows), 'sample': flows[:5]})
 
 
+@app.route('/api/wan')
+def wan_summary():
+    return jsonify(wan_probe.summary())
+
+
 # ── status ─────────────────────────────────────────────────────────────────────
 
 @app.route('/api/starlink_bandwidth')
@@ -789,6 +795,7 @@ def _shutdown(signum, frame):
     fw_collector.stop()
     fw_flows_collector.stop()
     starlink_collector.stop()
+    wan_probe.stop()
 
 # Register shutdown handlers
 atexit.register(_shutdown)
@@ -800,6 +807,7 @@ collector.start()
 fw_collector.start()
 fw_flows_collector.start()
 starlink_collector.start()
+wan_probe.start()
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=8080, debug=False)
