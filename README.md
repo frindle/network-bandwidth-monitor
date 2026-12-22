@@ -33,7 +33,7 @@ In `docker-compose.yml`, update the `gateway:` field under `ipam.config` to matc
 ### 3. Verify the static IP is free
 
 ```bash
-ping -c 1 10.0.9.47
+ping -c 1 <netmon-host>
 ```
 
 If it replies, pick a different IP in the `10.0.0.0/20` range and update `ipv4_address` in `docker-compose.yml`.
@@ -49,7 +49,7 @@ docker compose up -d --build
 
 ### 5. Open the dashboard
 
-Navigate to `http://10.0.9.47:8080` in your browser.
+Navigate to `http://<netmon-host>:8080` in your browser.
 
 ## Environment variables
 

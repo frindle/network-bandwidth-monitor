@@ -78,3 +78,16 @@ def test_debug_routes_404_unless_enabled(client, monkeypatch):
     monkeypatch.setenv('NETMON_DEBUG', '1')
     with mock.patch('app.firewalla.get_devices', return_value=[]):
         assert client.get('/api/fw_debug').status_code == 200
+
+
+def test_prune_batches_clear_large_backlog(tmpdb, monkeypatch):
+    monkeypatch.setattr(db, '_PRUNE_BATCH', 10)
+    now = int(time.time())
+    with sqlite3.connect(tmpdb) as c:
+        for i in range(35):
+            c.execute("INSERT INTO conn_hourly (hour_ts,source_ip,iface,protocol,remote_ip,remote_port) "
+                      "VALUES (?,?,?,'tcp',?,443)", (now - 200 * 86400 - i * 3600, '192.0.2.1', 'eth0', '198.51.100.1'))
+        c.execute("INSERT INTO bw_raw (ts,iface,rx_rate,tx_rate) VALUES (?,?,1,1)", (now - 3 * 3600, 'eth0'))
+    db.aggregate_hourly()
+    assert _count(tmpdb, 'conn_hourly') == 0
+    assert _count(tmpdb, 'bw_hourly') >= 1

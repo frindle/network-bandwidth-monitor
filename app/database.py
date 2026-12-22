@@ -807,6 +807,9 @@ def stale_ips(ips):
 
 # ── hourly aggregation ─────────────────────────────────────────────────────────
 
+_PRUNE_BATCH = 5000
+
+
 def aggregate_hourly():
     # Watermark-based: only aggregate raw rows in [last watermark, current
     # hour). Without the lower bound this re-added the same raw rows to the
@@ -850,12 +853,21 @@ def aggregate_hourly():
             (str(cur_hour), int(time.time())),
         )
 
-        conn.execute("DELETE FROM bw_raw WHERE ts<?", (cutoff,))
-        conn.execute("DELETE FROM starlink_bw_raw WHERE ts<?", (cutoff,))
-        conn.execute("DELETE FROM fw_poll_log WHERE ts<?", (cutoff,))
-        hourly_cutoff = int(time.time()) - retention_days() * 86400
-        conn.execute("DELETE FROM conn_hourly WHERE hour_ts<?", (hourly_cutoff,))
-        conn.execute("DELETE FROM fw_conn_hourly WHERE hour_ts<?", (hourly_cutoff,))
+    # Retention deletes run after the aggregation commit, in bounded batches, so a
+    # large backlog never holds the write lock against the collectors.
+    hourly_cutoff = int(time.time()) - retention_days() * 86400
+    for table, col, limit_val in (
+        ('bw_raw', 'ts', cutoff), ('starlink_bw_raw', 'ts', cutoff), ('fw_poll_log', 'ts', cutoff),
+        ('conn_hourly', 'hour_ts', hourly_cutoff), ('fw_conn_hourly', 'hour_ts', hourly_cutoff),
+    ):
+        while True:
+            with _db() as conn:
+                n = conn.execute(
+                    f"DELETE FROM {table} WHERE rowid IN "
+                    f"(SELECT rowid FROM {table} WHERE {col}<? LIMIT {_PRUNE_BATCH})", (limit_val,)
+                ).rowcount
+            if n < _PRUNE_BATCH:
+                break
     _incremental_vacuum()
 
 
