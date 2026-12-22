@@ -853,6 +853,26 @@ def aggregate_hourly():
         conn.execute("DELETE FROM bw_raw WHERE ts<?", (cutoff,))
         conn.execute("DELETE FROM starlink_bw_raw WHERE ts<?", (cutoff,))
         conn.execute("DELETE FROM fw_poll_log WHERE ts<?", (cutoff,))
+        hourly_cutoff = int(time.time()) - retention_days() * 86400
+        conn.execute("DELETE FROM conn_hourly WHERE hour_ts<?", (hourly_cutoff,))
+        conn.execute("DELETE FROM fw_conn_hourly WHERE hour_ts<?", (hourly_cutoff,))
+    _incremental_vacuum()
+
+
+def retention_days():
+    """Days of per-connection hourly history to keep (setting or env, default 90)."""
+    raw = get_setting('retention_days') or os.environ.get('RETENTION_DAYS', '')
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return 90
+
+
+def _incremental_vacuum():
+    # Only when the DB was created with auto_vacuum=INCREMENTAL; the mode is never changed here.
+    with _db() as conn:
+        if conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2:
+            conn.execute("PRAGMA incremental_vacuum(1000)")
 
 
 def rebuild_hourly_from_raw():
