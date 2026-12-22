@@ -88,7 +88,7 @@ def _safe_probe():
             cut = int(time.time()) - KEEP_DAYS * 86400
             with db._db() as conn:
                 conn.execute("DELETE FROM wan_probe WHERE ts<?", (cut,))
-                conn.execute("DELETE FROM wan_outage WHERE start_ts<?", (cut,))
+                conn.execute("DELETE FROM wan_outage WHERE start_ts<? AND end_ts IS NOT NULL", (cut,))
     except Exception:
         import traceback
         traceback.print_exc()
@@ -126,6 +126,12 @@ def start():
     global _scheduler
     if _scheduler:
         return
+    # An outage still open from before a restart ends at the last probe we saw (container downtime isn't WAN downtime).
+    with db._db() as conn:
+        conn.execute(
+            "UPDATE wan_outage SET end_ts=MAX(start_ts, COALESCE((SELECT MAX(ts) FROM wan_probe),start_ts)), "
+            "duration_s=MAX(start_ts, COALESCE((SELECT MAX(ts) FROM wan_probe),start_ts))-start_ts "
+            "WHERE end_ts IS NULL")
     _scheduler = BackgroundScheduler(daemon=True)
     _scheduler.add_job(_safe_probe, 'interval', seconds=interval_s(), id='wan_probe', max_instances=1)
     _scheduler.start()

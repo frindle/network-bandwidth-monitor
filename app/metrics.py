@@ -37,7 +37,7 @@ def render_line_protocol(interface_rates, wan_rates, poll, wan_probe=None):
         lines.append(
             'netmon_fw_poll,window=24h success_rate={sr},avg_latency_ms={al},failures={fa}i'.format(
                 sr=sr, al=al, fa=fa))
-    if wan_probe:
+    if wan_probe and wan_probe['state'] != 'unknown':   # no probe row yet: emit nothing, like fw_poll
         lines.append(
             'netmon_wan_probe,window=24h up={up}i,loss_pct={l},jitter_ms={j},avg_rtt_ms={r},outages={o}i'.format(
                 up=0 if wan_probe['state'] == 'down' else 1, l=float(wan_probe['loss_pct_24h']),

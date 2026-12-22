@@ -64,3 +64,29 @@ def test_metrics_line():
     run([10.0])
     out = render_line_protocol({}, {}, {}, wp.summary(now=1_000_100))
     assert out == 'netmon_wan_probe,window=24h up=1i,loss_pct=0.0,jitter_ms=0.0,avg_rtt_ms=10.0,outages=0i'
+
+
+def test_metrics_line_absent_before_first_probe():
+    from app.metrics import render_line_protocol
+    assert render_line_protocol({}, {}, {}, wp.summary(now=1_000_100)) == ''
+
+
+def test_start_closes_open_outage_at_last_probe(monkeypatch):
+    monkeypatch.setattr(wp, '_scheduler', None)
+    monkeypatch.setattr(wp, 'BackgroundScheduler', lambda **k: type('S', (), {'add_job': lambda *a, **k: None, 'start': lambda s: None})())
+    run([10.0, None, None, None])                      # outage opens at 1_000_015, last probe 1_000_045
+    wp.start()
+    with db._db() as c:
+        r = c.execute("SELECT end_ts,duration_s FROM wan_outage").fetchone()
+    assert (r['end_ts'], r['duration_s']) == (1_000_045, 30)
+
+
+def test_prune_keeps_open_outage(monkeypatch):
+    monkeypatch.setattr(wp, '_last_prune', 0)
+    monkeypatch.setattr(wp, 'probe_once', lambda: None)
+    with db._db() as c:
+        c.execute("INSERT INTO wan_outage (start_ts) VALUES (1)")
+        c.execute("INSERT INTO wan_outage (start_ts,end_ts,duration_s) VALUES (2,3,1)")
+    wp._safe_probe()
+    with db._db() as c:
+        assert [r['start_ts'] for r in c.execute("SELECT start_ts FROM wan_outage")] == [1]
