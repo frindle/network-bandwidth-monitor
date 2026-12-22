@@ -2,8 +2,9 @@ import atexit
 import os
 import signal
 import time
+from urllib.parse import urlparse
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, abort, jsonify, render_template, request
 
 import app.cloudflare as cloudflare
 import app.cloudflare_api as cloudflare_api
@@ -23,6 +24,28 @@ app = Flask(__name__)
 # Telegraf metrics exporter (line-protocol at /api/metrics) for the shared TIG stack
 from app.metrics import bp as _metrics_bp
 app.register_blueprint(_metrics_bp)
+
+_SAFE_METHODS = ('GET', 'HEAD', 'OPTIONS')
+
+
+@app.before_request
+def _reject_cross_site_writes():
+    """CSRF guard: state-changing requests must carry the frontend's X-Requested-With
+    header (cross-site pages can't set it without a CORS preflight) or a same-host Origin/Referer."""
+    if request.method in _SAFE_METHODS or request.headers.get('X-Requested-With'):
+        return None
+    src = request.headers.get('Origin') or request.headers.get('Referer') or ''
+    if urlparse(src).netloc == request.host:
+        return None
+    return jsonify({'error': 'cross-site request rejected'}), 403
+
+
+@app.before_request
+def _hide_debug_routes():
+    if request.path.endswith('_debug') or request.path == '/api/debug':
+        if not os.environ.get('NETMON_DEBUG'):
+            abort(404)
+
 
 _RANGES = {
     '1h':  3600,        '6h':  21600,

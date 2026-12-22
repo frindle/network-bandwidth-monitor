@@ -807,6 +807,9 @@ def stale_ips(ips):
 
 # ── hourly aggregation ─────────────────────────────────────────────────────────
 
+_PRUNE_BATCH = 5000
+
+
 def aggregate_hourly():
     # Watermark-based: only aggregate raw rows in [last watermark, current
     # hour). Without the lower bound this re-added the same raw rows to the
@@ -850,9 +853,38 @@ def aggregate_hourly():
             (str(cur_hour), int(time.time())),
         )
 
-        conn.execute("DELETE FROM bw_raw WHERE ts<?", (cutoff,))
-        conn.execute("DELETE FROM starlink_bw_raw WHERE ts<?", (cutoff,))
-        conn.execute("DELETE FROM fw_poll_log WHERE ts<?", (cutoff,))
+    # Retention deletes run after the aggregation commit, in bounded batches, so a
+    # large backlog never holds the write lock against the collectors.
+    hourly_cutoff = int(time.time()) - retention_days() * 86400
+    for table, col, limit_val in (
+        ('bw_raw', 'ts', cutoff), ('starlink_bw_raw', 'ts', cutoff), ('fw_poll_log', 'ts', cutoff),
+        ('conn_hourly', 'hour_ts', hourly_cutoff), ('fw_conn_hourly', 'hour_ts', hourly_cutoff),
+    ):
+        while True:
+            with _db() as conn:
+                n = conn.execute(
+                    f"DELETE FROM {table} WHERE rowid IN "
+                    f"(SELECT rowid FROM {table} WHERE {col}<? LIMIT {_PRUNE_BATCH})", (limit_val,)
+                ).rowcount
+            if n < _PRUNE_BATCH:
+                break
+    _incremental_vacuum()
+
+
+def retention_days():
+    """Days of per-connection hourly history to keep (setting or env, default 90)."""
+    raw = get_setting('retention_days') or os.environ.get('RETENTION_DAYS', '')
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return 90
+
+
+def _incremental_vacuum():
+    # Only when the DB was created with auto_vacuum=INCREMENTAL; the mode is never changed here.
+    with _db() as conn:
+        if conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2:
+            conn.execute("PRAGMA incremental_vacuum(1000)")
 
 
 def rebuild_hourly_from_raw():

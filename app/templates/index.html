@@ -341,6 +341,9 @@
 
 <script>
 const API='';
+// Mark every non-GET request as coming from this page (server-side CSRF guard).
+const _fetch=window.fetch.bind(window);
+window.fetch=(u,o={})=>_fetch(u,(o.method&&o.method!=='GET')?{...o,headers:{...o.headers,'X-Requested-With':'netmon'}}:o);
 let view='interfaces', sub='all', range='24h';
 let sortConn='total_bytes', sortConnDir='desc';
 let sortDev='fw_group',     sortDevDir='asc';

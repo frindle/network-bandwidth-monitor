@@ -34,7 +34,7 @@
 - **Connection deltas corrupted for concurrent flows.** The conntrack state key omitted the source port, so simultaneous connections from one device to the same destination:port collapsed into a single entry whose byte counters jumped between flows — busy destinations were systematically undercounted. The flow key now includes sport.
 
 ### Added
-- `POST /api/maintenance/rebuild_hourly` — one-shot repair: recomputes every hourly row still covered by raw samples exactly from raw. **Run once after upgrading**: `curl -X POST http://10.0.9.47:8080/api/maintenance/rebuild_hourly`. Hours older than the 7-day raw window cannot be recomputed and remain inflated — interpret pre-upgrade history accordingly.
+- `POST /api/maintenance/rebuild_hourly` — one-shot repair: recomputes every hourly row still covered by raw samples exactly from raw. **Run once after upgrading**: `curl -X POST -H 'X-Requested-With: netmon' http://<netmon-host>:8080/api/maintenance/rebuild_hourly`. Hours older than the 7-day raw window cannot be recomputed and remain inflated — interpret pre-upgrade history accordingly.
 
 ## [0.10.2] - 2026-05-14
 
