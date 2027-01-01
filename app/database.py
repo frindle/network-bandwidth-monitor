@@ -7,7 +7,8 @@ DB_PATH = os.environ.get('DB_PATH', '/data/netmon.db')
 
 
 def _connect():
-    conn = sqlite3.connect(DB_PATH)
+    # The hourly totals can hold the write lock past sqlite3's default 5 s, and the samplers then failed with "database is locked".
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
