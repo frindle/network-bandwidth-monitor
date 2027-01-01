@@ -435,15 +435,22 @@ class FirewallaHooks(Base):
     def setUp(self):
         super().setUp()
         firewalla._flow_problem_logged_at = 0.0
+        firewalla._no_flow_api = False
 
     def flows(self, data):
         with mock.patch.object(firewalla, '_ssh_curl', return_value=data), mock.patch('builtins.print'):
             return firewalla.get_flows(0, 1)
 
     def test_flow_http_error_is_schema(self):
-        self.flows({'message': 'not found', 'error': {'status': 404}})
+        self.flows({'message': 'server error', 'error': {'status': 500}})
         b = self.fake.requests[0]['body']
-        self.assertEqual((b['component'], b['error_class'], b['signal']), ('firewalla-flow', 'schema', 'flow-http-404'))
+        self.assertEqual((b['component'], b['error_class'], b['signal']), ('firewalla-flow', 'schema', 'flow-http-500'))
+
+    def test_no_flow_api_is_asked_once_and_not_reported(self):
+        with mock.patch.object(firewalla, '_ssh_curl', return_value={'message': 'Not Found', 'error': {'status': 404}}) as curl, mock.patch('builtins.print'):
+            self.assertEqual((firewalla.get_flows(0, 1), firewalla.get_flows(0, 1)), ([], []))
+        self.assertEqual(curl.call_count, 1)
+        self.assertEqual(self.fake.requests, [])
 
     def test_changed_shape_is_schema(self):
         self.flows({'rows': []})

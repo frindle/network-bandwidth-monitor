@@ -116,10 +116,11 @@ def get_devices() -> list:
         return []
 
 
-# /v1/flow has answered {message, error} on every 5-min poll since at least July, so fw_conn_hourly stays
-# empty. Log the box's own error text so the cause is visible, but only once an hour instead of every poll.
+# The box's own error text is logged so the cause is visible, but only once an hour instead of every poll.
 _FLOW_PROBLEM_EVERY_S = 3600
 _flow_problem_logged_at = 0.0
+# The Firewalla's local API has no flow list: /v1/flow answers 404. One 404 ends the polling until the next restart.
+_no_flow_api = False
 
 
 def _report_flow_shape(data: dict):
@@ -155,13 +156,20 @@ def _log_flow_problem(data: dict, now: float = None) -> bool:
 
 
 def get_flows(begin: int, end: int, count: int = 500) -> list:
+    global _no_flow_api
+    if _no_flow_api:
+        return []
     try:
         data = _ssh_curl(f'/v1/flow?begin={begin}&end={end}&count={count}', timeout=15)
         if isinstance(data, dict):
             flows = data.get('flows', data.get('result', []))
             if not flows and 'flows' not in data and 'result' not in data:
                 _log_flow_problem(data)
-                _report_flow_shape(data)
+                err = data.get('error')
+                if isinstance(err, dict) and err.get('status') == 404:
+                    _no_flow_api = True
+                else:
+                    _report_flow_shape(data)
             return flows
         if not data:
             print(f'[fw_flows] /v1/flow returned falsy non-dict: {data!r}')
